@@ -1,0 +1,61 @@
+# Production stack, deployed by Coolify.
+#
+# Coolify watches `main`, builds both images on the host from this file and redeploys on every
+# push, so there is no CI workflow and no registry in between. Set the variables below in the
+# Coolify resource's Environment Variables; it reads them instead of any .env in the repo.
+#
+# TLS and the public hostname belong to Coolify's proxy. The domain is attached to the `web`
+# service in Coolify (https://werewolfparty.terhano.com, port 80), so nothing here publishes a
+# port: nginx in `web` serves the bundle and proxies /api and /Events on to `api`.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:-werewolf}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in Coolify}
+      POSTGRES_DB: ${DB_NAME:-werewolf}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-werewolf} -d ${DB_NAME:-werewolf}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./apps/server
+      dockerfile: WerewolfParty-Server/Dockerfile
+      args:
+        BUILD_CONFIGURATION: Release
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: "Host=db;Username=${DB_USERNAME:-werewolf};Password=${DB_PASSWORD};Database=${DB_NAME:-werewolf}"
+      Database__MigrateOnStartup: "true"
+      # Same-origin through nginx, so nothing reads this today; kept correct for the day the
+      # bundle and the API are served from different hosts.
+      AllowedOrigins: ${PUBLIC_ORIGIN:-https://werewolfparty.terhano.com}
+      Auth__Issuer: ${AUTH_ISSUER:-werewolf-party}
+      Auth__Audience: ${AUTH_AUDIENCE:-werewolf-party}
+      Auth__PrivateKey: ${AUTH_PRIVATE_KEY:?set AUTH_PRIVATE_KEY in Coolify}
+      # Optional. Without these, turn notifications fall back to the in-app prompt.
+      Push__Subject: ${PUSH_SUBJECT:-}
+      Push__PublicKey: ${PUSH_PUBLIC_KEY:-}
+      Push__PrivateKey: ${PUSH_PRIVATE_KEY:-}
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./apps/web
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  db_data:
