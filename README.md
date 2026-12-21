@@ -109,34 +109,22 @@ to a human moderator if you prefer the classic flow.
 
 ## Deployment
 
-CI builds both images for **linux/arm64** on an ARM runner and pushes them to GHCR on every
-push to `main`, then updates the host over SSH. The host is an Ampere machine, so amd64 is not
-built at all. Production runs the published images via the overlay:
+Production runs on [Coolify](https://coolify.io) on the Ampere (arm64) host. Coolify watches
+`main`, builds both images on the host from [`compose.coolify.yaml`](compose.coolify.yaml) and
+redeploys on every push. There is no CI workflow or image registry in between.
 
-```bash
-docker compose -f compose.yaml -f compose.prod.yaml pull
-docker compose -f compose.yaml -f compose.prod.yaml up -d
-```
+- **Domain and TLS** belong to Coolify's proxy. The domain is attached to the `web` service
+  (`https://werewolfparty.terhano.com`, port 80). nginx in that container serves the app and
+  proxies `/api` and `/Events` on to the API, so it is the only route the proxy needs, and
+  WebSocket upgrades pass through untouched. The stack publishes no ports.
+- **Configuration** lives in the Coolify resource's Environment Variables, not in a `.env` on
+  the host: `DB_PASSWORD` and `AUTH_PRIVATE_KEY` are required, and `PUSH_SUBJECT`,
+  `PUSH_PUBLIC_KEY` and `PUSH_PRIVATE_KEY` are optional. The committed `.env` holds
+  development values only and is not used in production.
+- **Migrations** run on API startup (`Database__MigrateOnStartup`), so a deploy needs no
+  manual database step.
 
-### Behind Caddy
-
-TLS and the public hostname belong to a **separate Caddy container** that owns :80/:443 on the
-host. This stack publishes no ports; Caddy reaches the web container over the shared external
-network `caddy_net`, where it answers to `werewolf-party-web`. In Caddy's Caddyfile:
-
-```caddyfile
-werewolfparty.terhano.com {
-	# nginx inside the container serves the app and proxies /api and /Events on to the API,
-	# so this is the only route Caddy needs. WebSocket upgrades pass through untouched.
-	reverse_proxy werewolf-party-web:80
-}
-```
-
-The Caddy container must be on `caddy_net` too, or the name will not resolve. The deploy job
-creates the network if it does not exist yet, so the two stacks can come up in either order.
-
-`PUBLIC_ORIGIN` defaults to the production domain and only needs setting in the host's `.env`
-if that ever changes. It feeds the API's CORS policy, which nothing currently exercises —
-Caddy and nginx serve the app and the API from one origin, so the browser makes no
-cross-origin request at all. It would start to matter only if the bundle were served from a
-different hostname than `/api`.
+`PUBLIC_ORIGIN` defaults to the production domain and only needs setting if that ever
+changes. It feeds the API's CORS policy, which nothing currently exercises: nginx serves the
+app and the API from one origin, so the browser makes no cross-origin request at all. It would
+start to matter only if the bundle were served from a different hostname than `/api`.
